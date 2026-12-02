@@ -41,12 +41,12 @@ type Issue struct {
 
 func (b *DerSpiegel) login(brow *browser.Browser) error {
 	slog.Debug("Logging into spiegel")
-	form, err := brow.Form("form[name=loginform]")
+	form, err := brow.Form("form#kc-form-login")
 	if err != nil {
 		return fmt.Errorf("failed to find login form: %w", err)
 	}
 
-	if err := form.Input("loginform:username", b.username); err != nil {
+	if err := form.Input("username", b.username); err != nil {
 		return fmt.Errorf("failed to set username: %w", err)
 	}
 
@@ -58,12 +58,12 @@ func (b *DerSpiegel) login(brow *browser.Browser) error {
 		return fmt.Errorf("unexpected title, most likely wrong username: %s", brow.Title())
 	}
 
-	form, err = brow.Form("form[name=loginform]")
+	form, err = brow.Form("form#kc-form-login")
 	if err != nil {
 		return fmt.Errorf("failed to find login form: %w", err)
 	}
 
-	if err := form.Input("loginform:password", b.password); err != nil {
+	if err := form.Input("password", b.password); err != nil {
 		return fmt.Errorf("failed to set password: %w", err)
 	}
 
