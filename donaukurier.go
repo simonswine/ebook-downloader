@@ -62,6 +62,44 @@ var donaukurierCmd = &cli.Command{
 	},
 	Commands: []*cli.Command{
 		{
+			Name:  "epub",
+			Usage: "download one issue as a self-contained article EPUB (no Calibre import)",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "date", Usage: "publication date YYYY-MM-DD; defaults to newest issue"},
+				&cli.StringFlag{Name: "output", Value: "donaukurier.epub", Usage: "output file (must not already exist)"},
+			},
+			Action: func(ctx context.Context, cmd *cli.Command) error {
+				d := newDonaukurier(cmd)
+				issues, err := d.ListIssues(donaukurier.HILPOLTSTEINER_KURIER)
+				if err != nil {
+					return err
+				}
+				for _, issue := range issues {
+					if date := cmd.String("date"); date != "" && issue.PublishingDate.String() != date {
+						continue
+					}
+					path := cmd.String("output")
+					f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+					if err != nil {
+						return err
+					}
+					err = d.DownloadEPUB(issue, f)
+					closeErr := f.Close()
+					if err != nil {
+						_ = os.Remove(path)
+						return err
+					}
+					if closeErr != nil {
+						_ = os.Remove(path)
+						return closeErr
+					}
+					slog.Info("Created article EPUB", "path", path, "date", issue.PublishingDate)
+					return nil
+				}
+				return fmt.Errorf("no matching issue available")
+			},
+		},
+		{
 			Name:  "list",
 			Usage: "list issues from donaukurier",
 			Action: func(ctx context.Context, cmd *cli.Command) error {
