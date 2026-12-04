@@ -19,14 +19,26 @@ func newDonaukurier(cmd *cli.Command) *donaukurier.Donaukurier {
 }
 
 func downloadDonaukurier(d *donaukurier.Donaukurier, issue *meta.Info, db *calibredb.CalibreDB) error {
-	f, err := os.Create(fmt.Sprintf("donaukurier-%s.pdf", issue.PublishingDate.Format("2006-01-02")))
+	f, err := os.CreateTemp(".", ".donaukurier-*.epub")
 	if err != nil {
 		return err
 	}
 
-	slog.Info("Downloading issue", "date", issue.PublishingDate, "path", f.Name())
-	if err := d.Download(issue, f); err != nil {
+	defer os.Remove(f.Name())
+	slog.Info("Downloading EPUB issue", "date", issue.PublishingDate, "path", f.Name())
+	err = d.DownloadEPUB(issue, f)
+	closeErr := f.Close()
+	if err != nil {
 		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if db == nil {
+		path := fmt.Sprintf("donaukurier-%s.epub", issue.PublishingDate.String())
+		if err := os.Link(f.Name(), path); err != nil {
+			return err
+		}
 	}
 
 	if db != nil {
@@ -163,8 +175,9 @@ var donaukurierCmd = &cli.Command{
 		},
 		{
 			Name:  "sync",
-			Usage: "download issues from donaukurier which are not yet in calibredb",
+			Usage: "import missing Donaukurier issues as EPUBs, preserving existing PDFs",
 			Flags: []cli.Flag{
+				&cli.BoolFlag{Name: "dry-run", Usage: "list missing issues without downloading or importing"},
 				&cli.IntFlag{
 					Name:  "max-issues",
 					Value: 31,
@@ -183,7 +196,7 @@ var donaukurierCmd = &cli.Command{
 				}
 
 				db := newDB(cmd)
-				lastBook, err := db.LastBook(issues[0].Series())
+				existingDates, err := db.NewspaperDates(issues[0].Title)
 				if err != nil {
 					return err
 				}
@@ -191,20 +204,22 @@ var donaukurierCmd = &cli.Command{
 				count := 0
 				maxIssues := cmd.Int("max-issues")
 				for _, issue := range issues {
-					if !donaukurier.ShouldDownloadIssue(lastBook, issue) {
+					if existingDates[issue.PublishingDate.String()] {
 						continue
 					}
 
-					if err := downloadDonaukurier(d, issue, db); err != nil {
+					if cmd.Bool("dry-run") {
+						slog.Info("Would import EPUB issue", "date", issue.PublishingDate)
+					} else if err := downloadDonaukurier(d, issue, db); err != nil {
 						return err
 					}
 
+					existingDates[issue.PublishingDate.String()] = true
 					count++
 					if count >= maxIssues && maxIssues != 0 {
 						break
 					}
 				}
-
 				return nil
 			},
 		},

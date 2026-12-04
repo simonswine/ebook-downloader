@@ -1,42 +1,57 @@
-# Donaukurier article EPUB (prototype)
+# Donaukurier article EPUB
 
-Generate a self-contained reflowable edition using the subscriber web reader's
-article JSON and signed image URLs:
+Donaukurier downloads and sync now produce self-contained article EPUBs instead
+of PDFs. Historical PDFs in Calibre are preserved.
 
 ```sh
 export DONAUKURIER_USERNAME='...'
 export DONAUKURIER_PASSWORD='...'
 ebook-downloader donaukurier epub --date 2026-12-02 --output issue.epub
+ebook-downloader donaukurier download --max-issues 2
+ebook-downloader donaukurier sync --max-issues 2
 ```
 
-Omit `--date` to select the newest available issue. The output must not already
-exist. This command does not import into Calibre or modify the PDF sync flow.
-Failed downloads remove the incomplete output.
+The single-issue `epub` command refuses to overwrite an existing output. Omit
+`--date` for the latest available issue. `download` supports the existing
+`--add-to-calibredb` option; `sync` always imports missing issues into Calibre.
+The existing global Calibre library option/environment variable still applies.
 
-The command authenticates normally, authorizes the content package with
-`RequestDownload`, and obtains fresh URL patterns via `GetDownloadCredentials`.
-It embeds the article text and associated JPEGs (reader `XLARGE` size), uses the
-front-page `XLARGE` preview as both the cover image and first reading page, writes an
-EPUB 3 navigation document, and identifies the edition by publication date.
-Credentials and signed URLs are not stored in the ebook.
+## Metadata and duplicate detection
+
+Titles use `Hilpoltsteiner Kurier vom DD.MM.YYYY`, matching historical PDFs.
+Author and publisher are `Donaukurier GmbH`, language German, tag `Newspaper`,
+and publication date is the issue date. No invented series or printed issue
+number is assigned.
+
+Sync inventories all matching newspaper titles, independently of series and
+file format. Dates are parsed from both historical `vom DD.MM.YYYY` titles and
+prototype `— YYYY-MM-DD` titles. Explicit title dates avoid historical UTC/local
+midnight differences. Existing PDFs count as existing issues and are not replaced.
+Unknown title conventions are not treated as proof an issue exists. Sync fills
+missing dates, including gaps before the latest issue, subject to `--max-issues`
+(default 31; zero means all available). Overlapping manual sync runs should be
+avoided; inventory plus import is not a transactional duplicate lock.
+
+## Content
+
+Authentication and RequestDownload yield fresh GetDownloadCredentials URL
+patterns. Article HTML is reduced to a safe XHTML subset; associated JPEGs and
+the front-page XLARGE preview are embedded. The front page is both the cover and
+first reading page. Signed URLs and credentials are not stored in the ebook.
+
+Article order follows newspaper pages, preserving JSON order within each page.
+The flat table of contents includes category and page references. Page links and
+front-page title links use title/text overlap against articles on the referenced
+page, falling back to the first article for weak or ambiguous results. Missing
+pages remain unlinked.
 
 ## Limitations
 
-- This is an article edition, not a reproduction of the newspaper layout.
-- Page-only advertisements, listings, puzzles, and some editorial content may
-  be absent. There is no original-page image fallback.
-- Articles are sorted by original page, preserving JSON order within each page.
-  The table of contents includes category and page references but is flat.
-- Associated JPEGs are included; author portraits, videos, advertising links,
-  and interactive content are not embedded.
-- Publisher HTML is reduced to a safe XHTML subset. Original styling, remote
-  resources, links, scripts, and attributes are removed.
-- No printed issue-number detection. The package list (including its Metadata),
-  publication metadata, article JSON, and page list inspected for 2026-12-02
-  expose no printed issue-number field. The date is available as PublicationDate.
-  No OCR is used.
-- XML/archive checks and unit tests are available; visual reader review and
-  full EPUBCheck validation are still needed.
+This is not a newspaper-layout reproduction. Page-only ads, puzzles, listings,
+and some editorial content may be absent. Author portraits and interactive media
+are not embedded. No OCR is used. The inspected package, publication, article,
+and page metadata contain no printed issue-number field.
 
-Live prototype: Hilpoltsteiner Kurier, 2026-12-02, publication 15018:
-157 article groups, 93 JPEG images, approximately 41.7 MB.
+Unit tests and XML/archive checks pass; full EPUBCheck validation remains to do.
+An opt-in live diagnostic is available with DONAUKURIER_MATCH_PREVIEW=1 and
+`go test ./donaukurier -run TestLiveMatchingPreview -v`.

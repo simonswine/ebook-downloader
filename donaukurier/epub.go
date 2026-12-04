@@ -245,7 +245,7 @@ func writeEPUB(out io.Writer, info *meta.Info, cpID, pubID int, content epubCont
 	if err := put("META-INF/container.xml", `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`); err != nil {
 		return err
 	}
-	title := info.Title + " — " + info.PublishingDate.String()
+	title := info.Title + " vom " + info.PublishingDate.Format("02.01.2006")
 	page := func(t, body string) string {
 		return `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="de" xml:lang="de"><head><title>` + esc(t) + `</title><link rel="stylesheet" type="text/css" href="style.css"/></head><body>` + body + `</body></html>`
 	}
@@ -348,7 +348,7 @@ func writeEPUB(out io.Writer, info *meta.Info, cpID, pubID int, content epubCont
 	if err := put("EPUB/nav.xhtml", page("Inhalt", `<nav epub:type="toc"><h1>Inhalt</h1><ol>`+toc+`</ol></nav>`)); err != nil {
 		return err
 	}
-	opf := `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">` + fmt.Sprintf("urn:donaukurier:%d:%d", cpID, pubID) + `</dc:identifier><dc:title>` + esc(title) + `</dc:title><dc:language>de</dc:language><dc:publisher>Donaukurier</dc:publisher><meta name="cover" content="cover-image"/><dc:date>` + info.PublishingDate.String() + `</dc:date><meta property="dcterms:modified">` + time.Now().UTC().Format("2006-01-02T15:04:05Z") + `</meta></metadata><manifest>` + manifest + `</manifest><spine>` + spine + `</spine></package>`
+	opf := `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">` + fmt.Sprintf("urn:donaukurier:%d:%d", cpID, pubID) + `</dc:identifier><dc:title>` + esc(title) + `</dc:title><dc:language>de</dc:language><dc:creator>Donaukurier GmbH</dc:creator><dc:publisher>Donaukurier GmbH</dc:publisher><dc:subject>Newspaper</dc:subject><meta name="cover" content="cover-image"/><dc:date>` + info.PublishingDate.String() + `</dc:date><meta property="dcterms:modified">` + time.Now().UTC().Format("2006-01-02T15:04:05Z") + `</meta></metadata><manifest>` + manifest + `</manifest><spine>` + spine + `</spine></package>`
 	if err := put("EPUB/package.opf", opf); err != nil {
 		return err
 	}

@@ -53,6 +53,10 @@ func TestWriteEPUB(t *testing.T) {
 		}
 		if f.Name == "EPUB/package.opf" {
 			require.Contains(t, string(data), `properties="cover-image"`)
+			require.Contains(t, string(data), `Test &amp; Zeitung vom 02.12.2026`)
+			require.Contains(t, string(data), `<dc:creator>Donaukurier GmbH</dc:creator>`)
+			require.Contains(t, string(data), `<dc:publisher>Donaukurier GmbH</dc:publisher>`)
+			require.Contains(t, string(data), `<dc:subject>Newspaper</dc:subject>`)
 			require.Contains(t, string(data), `<spine><itemref idref="cover-page"/>`)
 		}
 		if f.Name == "EPUB/cover.xhtml" {
