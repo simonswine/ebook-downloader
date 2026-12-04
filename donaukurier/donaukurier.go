@@ -1,17 +1,12 @@
 package donaukurier
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -40,9 +35,9 @@ const (
 type Donaukurier struct {
 	username, password string
 
-	mu             sync.Mutex
-	httpClient     *http.Client
-	deviceUUID     string
+	mu         sync.Mutex
+	httpClient *http.Client
+	deviceUUID string
 
 	// authenticated session state (protected by mu)
 	userID         int
@@ -292,21 +287,12 @@ func (d *Donaukurier) ListIssues(downloadToken string) ([]*meta.Info, error) {
 	return issues, nil
 }
 
-// ShouldDownloadIssue reports whether an issue should be downloaded.
-func ShouldDownloadIssue(lastBook *meta.Info, issue *meta.Info) bool {
-	if lastBook == nil {
-		return true
-	}
-	return issue.PublishingDate.Time().Compare(lastBook.PublishingDate.Time()) > 0
-}
-
 // --- Download ---
 
 type contentPackagePublications struct {
 	ContentPackagePublication []struct {
-		PublicationID    int    `json:"PublicationID"`
-		PublicationType  string `json:"PublicationType"`
-		FullPdfAvailable bool   `json:"FullPdfAvailable"`
+		PublicationID   int    `json:"PublicationID"`
+		PublicationType string `json:"PublicationType"`
 	} `json:"ContentPackagePublication"`
 }
 
@@ -314,12 +300,6 @@ type requestDownloadResponse struct {
 	Status     string `json:"Status"`
 	OrderID    int    `json:"OrderID"`
 	DownloadID int    `json:"DownloadID"`
-}
-
-type fullPDFResponse struct {
-	Status        string `json:"Status"`
-	StatusMessage string `json:"StatusMessage"`
-	DownloadLink  string `json:"DownloadLink"`
 }
 
 func (d *Donaukurier) getPublicationID(cpID int) (int, error) {
@@ -337,194 +317,9 @@ func (d *Donaukurier) getPublicationID(cpID int) (int, error) {
 		return 0, fmt.Errorf("getPublicationID decode: %w", err)
 	}
 	for _, p := range pubs.ContentPackagePublication {
-		if p.PublicationType == "Main" && p.FullPdfAvailable {
+		if p.PublicationType == "Main" {
 			return p.PublicationID, nil
 		}
 	}
-	return 0, fmt.Errorf("no main publication with full PDF in content package %d", cpID)
-}
-
-// Download fetches the full PDF for the given issue and writes it to fPDF.
-func (d *Donaukurier) Download(info *meta.Info, fPDF *os.File) error {
-	cpID, ok := info.Annotations[AnnotationContentPackageID].(int)
-	if !ok || cpID == 0 {
-		return errors.New("content package ID not set in annotations")
-	}
-
-	if err := d.login(); err != nil {
-		return err
-	}
-
-	pubID, err := d.getPublicationID(cpID)
-	if err != nil {
-		return err
-	}
-	slog.Debug("Got publication ID", "publicationID", pubID, "contentPackageID", cpID)
-
-	// Authorise download
-	var rd requestDownloadResponse
-	if err := d.apiGet(fmt.Sprintf(
-		"/Session/SessionService.svc/json/RequestDownload/%d/%d/%d/%d/0/Subscription",
-		d.userID, d.sessionID, d.subscriptionID, cpID,
-	), &rd); err != nil {
-		return fmt.Errorf("RequestDownload: %w", err)
-	}
-	slog.Debug("RequestDownload", "status", rd.Status, "orderId", rd.OrderID, "downloadId", rd.DownloadID)
-
-	// Confirm download (best-effort; failure is non-fatal)
-	now := time.Now().UTC().Format("2006-01-02T15:04:05")
-	if err := d.apiPost("/Session/SessionService.svc/json/Confirm_Download", map[string]interface{}{
-		"UserId":    d.userID,
-		"SessionId": d.sessionID,
-		"Version":   platformVersion,
-		"DownloadPublicationStatusHistory": map[string]interface{}{
-			"PublicationId":                   cpID,
-			"PublicationQuality":              "Full",
-			"RequestedPublicationTitleFormat": "Newspaper",
-			"StatusInfo":                      "",
-			"StatusTime":                      now,
-		},
-		"DownloadId":     rd.DownloadID,
-		"Device":         "WebApp",
-		"DownloadStatus": "Started",
-	}, nil); err != nil {
-		slog.Warn("Confirm_Download failed (continuing)", "error", err)
-	}
-
-	// Get full PDF download link
-	pdfPath := fmt.Sprintf(
-		"/api/downloadservice/requestfullpdfdownload/%d/%d/%d/%d/%d/%d.json?_=%d",
-		d.userID, d.sessionID, rd.OrderID, d.subscriptionID, cpID, pubID,
-		time.Now().UnixMilli(),
-	)
-	var pr fullPDFResponse
-	if err := d.apiGet(pdfPath, &pr); err != nil {
-		return fmt.Errorf("requestFullPDFDownload: %w", err)
-	}
-	if pr.DownloadLink == "" {
-		return fmt.Errorf("requestFullPDFDownload returned no link (status=%s msg=%s)",
-			pr.Status, pr.StatusMessage)
-	}
-	slog.Debug("Got PDF download link", "url", pr.DownloadLink)
-
-	// Fetch article/TOC metadata for bookmark improvement
-	bookmarks, err := d.fetchBookmarks(cpID, pubID)
-	if err != nil {
-		slog.Warn("Failed to fetch bookmarks, skipping improvement", "error", err)
-	}
-
-	// Download PDF to a temp file so we can run pdftk over it
-	fPDFTemp, err := os.CreateTemp("", "donaukurier-*.pdf")
-	if err != nil {
-		return fmt.Errorf("failed to create temp PDF file: %w", err)
-	}
-	defer func() { _ = os.Remove(fPDFTemp.Name()) }()
-
-	resp, err := d.httpClient.Get(pr.DownloadLink)
-	if err != nil {
-		return fmt.Errorf("download PDF: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("download PDF: status %d", resp.StatusCode)
-	}
-	if _, err := io.Copy(fPDFTemp, resp.Body); err != nil {
-		return fmt.Errorf("write PDF: %w", err)
-	}
-	if err := fPDFTemp.Close(); err != nil {
-		return fmt.Errorf("close temp PDF: %w", err)
-	}
-	slog.Debug("Downloaded PDF to temp file", "path", fPDFTemp.Name())
-
-	if len(bookmarks) > 0 {
-		// Prepend static cover bookmark
-		bookmarks = append([]meta.Bookmark{
-			{Title: "Titelseite", PageNumber: 1, Level: 1},
-		}, bookmarks...)
-		if err := meta.ReplaceBookmarks(fPDF, fPDFTemp.Name(), bookmarks); err != nil {
-			return fmt.Errorf("failed to replace bookmarks: %w", err)
-		}
-	} else {
-		// No bookmarks available; copy the raw PDF directly
-		f, err := os.Open(fPDFTemp.Name())
-		if err != nil {
-			return fmt.Errorf("open temp PDF: %w", err)
-		}
-		if _, err := io.Copy(fPDF, f); err != nil {
-			_ = f.Close()
-			return fmt.Errorf("copy PDF: %w", err)
-		}
-		_ = f.Close()
-	}
-
-	if err := fPDF.Close(); err != nil {
-		return fmt.Errorf("close PDF: %w", err)
-	}
-
-	if err := d.detectIssue(info, fPDF.Name()); err != nil {
-		return fmt.Errorf("failed to detect issue: %w", err)
-	}
-
-	if err := meta.WriteEbookMeta(fPDF.Name(), info); err != nil {
-		return fmt.Errorf("failed to write ebook meta: %w", err)
-	}
-
-	slog.Info("Downloaded PDF", "date", info.PublishingDate, "path", fPDF.Name())
-	return nil
-}
-
-// detectIssue extracts the issue number from the front page of the PDF and
-// stores it in info.Issue. It looks for a line starting with "Nr." followed
-// by the issue number and a comma (e.g. "Nr. 123, ...").
-func (d *Donaukurier) detectIssue(info *meta.Info, path string) error {
-	frontText := bytes.NewBuffer(nil)
-	if err := meta.ExtractText(path, 1, 1, frontText); err != nil {
-		return fmt.Errorf("failed to extract text: %w", err)
-	}
-
-	scanner := bufio.NewScanner(frontText)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "Nr.") {
-			continue
-		}
-		idx := strings.Index(line, ",")
-		if idx == -1 {
-			continue
-		}
-		issue, err := strconv.Atoi(strings.TrimSpace(line[3:idx]))
-		if err != nil {
-			return fmt.Errorf("failed to parse issue number: %w", err)
-		}
-		info.Issue = &issue
-		slog.Debug("Found issue number", "issue", issue)
-		return nil
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("failed to scan front text: %w", err)
-	}
-	return fmt.Errorf("issue number not found on front page")
-}
-
-// fetchBookmarks retrieves and parses article metadata from the epaper CDN
-// static data files, returning bookmarks suitable for PDF injection.
-func (d *Donaukurier) fetchBookmarks(cpID, pubID int) ([]meta.Bookmark, error) {
-	u := fmt.Sprintf(
-		"%s/data/%d/data/GetPublicationContentItems-%d.json",
-		epaperBase, cpID, pubID,
-	)
-	resp, err := d.httpClient.Get(u)
-	if err != nil {
-		return nil, fmt.Errorf("fetch content items: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("fetch content items: status %d", resp.StatusCode)
-	}
-	bookmarks, err := parseTocV2(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("parse content items: %w", err)
-	}
-	slog.Debug("Fetched bookmarks from content items", "count", len(bookmarks))
-	return bookmarks, nil
+	return 0, fmt.Errorf("no main publication in content package %d", cpID)
 }

@@ -19,14 +19,26 @@ func newDonaukurier(cmd *cli.Command) *donaukurier.Donaukurier {
 }
 
 func downloadDonaukurier(d *donaukurier.Donaukurier, issue *meta.Info, db *calibredb.CalibreDB) error {
-	f, err := os.Create(fmt.Sprintf("donaukurier-%s.pdf", issue.PublishingDate.Format("2006-01-02")))
+	f, err := os.CreateTemp(".", ".donaukurier-*.epub")
 	if err != nil {
 		return err
 	}
 
-	slog.Info("Downloading issue", "date", issue.PublishingDate, "path", f.Name())
-	if err := d.Download(issue, f); err != nil {
+	defer os.Remove(f.Name())
+	slog.Info("Downloading EPUB issue", "date", issue.PublishingDate, "path", f.Name())
+	err = d.DownloadEPUB(issue, f)
+	closeErr := f.Close()
+	if err != nil {
 		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if db == nil {
+		path := fmt.Sprintf("donaukurier-%s.epub", issue.PublishingDate.String())
+		if err := os.Link(f.Name(), path); err != nil {
+			return err
+		}
 	}
 
 	if db != nil {
@@ -61,6 +73,44 @@ var donaukurierCmd = &cli.Command{
 		},
 	},
 	Commands: []*cli.Command{
+		{
+			Name:  "epub",
+			Usage: "download one issue as a self-contained article EPUB (no Calibre import)",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "date", Usage: "publication date YYYY-MM-DD; defaults to newest issue"},
+				&cli.StringFlag{Name: "output", Value: "donaukurier.epub", Usage: "output file (must not already exist)"},
+			},
+			Action: func(ctx context.Context, cmd *cli.Command) error {
+				d := newDonaukurier(cmd)
+				issues, err := d.ListIssues(donaukurier.HILPOLTSTEINER_KURIER)
+				if err != nil {
+					return err
+				}
+				for _, issue := range issues {
+					if date := cmd.String("date"); date != "" && issue.PublishingDate.String() != date {
+						continue
+					}
+					path := cmd.String("output")
+					f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+					if err != nil {
+						return err
+					}
+					err = d.DownloadEPUB(issue, f)
+					closeErr := f.Close()
+					if err != nil {
+						_ = os.Remove(path)
+						return err
+					}
+					if closeErr != nil {
+						_ = os.Remove(path)
+						return closeErr
+					}
+					slog.Info("Created article EPUB", "path", path, "date", issue.PublishingDate)
+					return nil
+				}
+				return fmt.Errorf("no matching issue available")
+			},
+		},
 		{
 			Name:  "list",
 			Usage: "list issues from donaukurier",
@@ -125,8 +175,9 @@ var donaukurierCmd = &cli.Command{
 		},
 		{
 			Name:  "sync",
-			Usage: "download issues from donaukurier which are not yet in calibredb",
+			Usage: "import missing Donaukurier issues as EPUBs, preserving existing PDFs",
 			Flags: []cli.Flag{
+				&cli.BoolFlag{Name: "dry-run", Usage: "list missing issues without downloading or importing"},
 				&cli.IntFlag{
 					Name:  "max-issues",
 					Value: 31,
@@ -145,7 +196,7 @@ var donaukurierCmd = &cli.Command{
 				}
 
 				db := newDB(cmd)
-				lastBook, err := db.LastBook(issues[0].Series())
+				existingDates, err := db.NewspaperDates(issues[0].Title)
 				if err != nil {
 					return err
 				}
@@ -153,20 +204,22 @@ var donaukurierCmd = &cli.Command{
 				count := 0
 				maxIssues := cmd.Int("max-issues")
 				for _, issue := range issues {
-					if !donaukurier.ShouldDownloadIssue(lastBook, issue) {
+					if existingDates[issue.PublishingDate.String()] {
 						continue
 					}
 
-					if err := downloadDonaukurier(d, issue, db); err != nil {
+					if cmd.Bool("dry-run") {
+						slog.Info("Would import EPUB issue", "date", issue.PublishingDate)
+					} else if err := downloadDonaukurier(d, issue, db); err != nil {
 						return err
 					}
 
+					existingDates[issue.PublishingDate.String()] = true
 					count++
 					if count >= maxIssues && maxIssues != 0 {
 						break
 					}
 				}
-
 				return nil
 			},
 		},
